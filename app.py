@@ -34,12 +34,14 @@ if search_id:
 if min_speed > 0:
     filtered_df = filtered_df[filtered_df['speed'] >= min_speed]
 
+# DONKI records 3D cone opening angles (2 * half_angle) rather than 2D sky-plane spans,
+# so >=90° and 60°-89° map 3D eruptions onto standard Full (360°) and Partial (120°-359°) halo labels.
 if halo_choice == "Full Halo (360°)":
-    filtered_df = filtered_df[filtered_df['full_width'] == 360]
+    filtered_df = filtered_df[filtered_df['full_width'] >= 90]
 elif halo_choice == "Partial Halo (120°-359°)":
-    filtered_df = filtered_df[(filtered_df['full_width'] >= 120) & (filtered_df['full_width'] < 360)]
+    filtered_df = filtered_df[(filtered_df['full_width'] >= 60) & (filtered_df['full_width'] < 90)]
 elif halo_choice == "Normal (<120°)":
-    filtered_df = filtered_df[filtered_df['full_width'] < 120]
+    filtered_df = filtered_df[filtered_df['full_width'] < 60]
 
 if min_width > 0:
     filtered_df = filtered_df[filtered_df['full_width'] >= min_width]
