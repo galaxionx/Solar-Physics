@@ -1,6 +1,11 @@
 import sqlite3
 import pandas as pd
 import streamlit as st
+from cdaw_matcher import fetch_cdaw_month, match_cdaw_event
+
+@st.cache_data
+def get_cdaw_data(year: int, month: int):
+    return fetch_cdaw_month(year, month)
 
 st.set_page_config(page_title="CME Catalogue", page_icon=":bar_chart:", layout="wide")
 st.title("NASA DONKI CME Catalogue")
@@ -64,3 +69,42 @@ if event_ids:
         st.warning(f"Missing fields for this event: {', '.join(missing_cols)}")
     else:
         st.success("All measurements are complete for this event.")
+
+    meas_cols = ['speed', 'full_width', 'latitude', 'longitude']
+    filled_count = event_row[meas_cols].notna().sum()
+    completeness = int((filled_count / len(meas_cols)) * 100)
+
+    speed_val = f"{event_row['speed']:.0f} km/s" if pd.notna(event_row['speed']) else "N/A"
+    width_val = f"{event_row['full_width']:.0f}°" if pd.notna(event_row['full_width']) else "N/A"
+
+    if pd.notna(event_row['latitude']) and pd.notna(event_row['longitude']):
+        loc_val = f"{event_row['latitude']}°, {event_row['longitude']}°"
+    else:
+        loc_val = "N/A"
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Speed", speed_val)
+    c2.metric("Full Width", width_val)
+    c4.metric("Source Location", loc_val)
+    c3.metric("Completeness", f"{completeness}%")
+
+    st.markdown("### SOHO LASCO (CDAW) Cross Match")
+    yr = event_row['start_time'].year
+    mo = event_row['start_time'].month
+
+    try:
+        cdaw_df = get_cdaw_data(yr, mo)
+        cdaw_match = match_cdaw_event(event_row['start_time'], cdaw_df, tolerance_hours=2)
+
+        if cdaw_match is not None:
+            m1, m2, m3 = st.columns(3)
+            cdaw_speed = f"{cdaw_match['Linear_Speed']:.0f} km/s" if pd.notna(cdaw_match['Linear_Speed']) else "N/A"
+            m1.metric("CDAW Speed", cdaw_speed)
+            m2.metric("CDAW Width", f"{cdaw_match['Width']}°")
+            m3.metric("Time Offset", f"{cdaw_match['time_diff_mins']} mins")
+
+        else:
+            st.warning("No CDAW match found within the 2-hour window.")
+
+    except Exception as e:
+        st.warning(f"Couldn not load CDAW data for {yr}-{mo:02d}: {e}")
