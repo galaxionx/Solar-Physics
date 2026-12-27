@@ -1,3 +1,5 @@
+import os
+from PIL import Image
 import sqlite3
 import pandas as pd
 import streamlit as st
@@ -110,3 +112,44 @@ if event_ids:
 
     except Exception as e:
         st.warning(f"Couldn not load CDAW data for {yr}-{mo:02d}: {e}")
+
+st.divider()
+st.subheader("CME Imagery Timeline")
+
+instrument = st.selectbox(
+    "Select Telescope",
+    ["lasco_c2", "lasco_c3", "aia_304"],
+    format_func=lambda x: {
+        "aia_304": "SDO / AIA 304 Å",
+        "lasco_c2": "SOHO / LASCO C2",
+        "lasco_c3": "SOHO / LASCO C3",
+    }[x],
+)
+
+folder_path = os.path.join("frames", instrument)
+
+if os.path.exists(folder_path):
+    files = sorted([f for f in os.listdir(folder_path) if f.endswith(".jp2")])
+
+    if files:
+        frame_idx = st.slider(
+            "Scrub through time",
+            min_value=0,
+            max_value=len(files) - 1,
+            value=0,
+        )
+
+        selected_file = files[frame_idx]
+        # Turn "2024-05-10_07-12-07.jp2" into "2024-05-10 07:12:07 UTC"
+        date_part, time_part = selected_file.replace(".jp2", "").split("_")
+        timestamp_label = f"{date_part} {time_part.replace('-', ':')} UTC"
+
+        img_path = os.path.join(folder_path, selected_file)
+        img = Image.open(img_path)
+
+        st.markdown(f"**Frame {frame_idx + 1} of {len(files)} — {timestamp_label}**")
+        st.image(img, caption=f"{instrument.upper()} | {timestamp_label}", width=650)
+    else:
+        st.warning(f"No .jp2 files found in `{folder_path}`.")
+else:
+    st.warning(f"Folder `{folder_path}` does not exist yet. Run `fetch_frames.py` first.")
