@@ -15,6 +15,7 @@ SOURCES = {
     "aia_304": 13,
     "lasco_c2": 4,
     "lasco_c3": 5,
+    "stereo_cor2": 29,
 }
 
 START_TIME = datetime(2024, 5, 10, 4, 0)   # 2024-05-10 04:00 UTC

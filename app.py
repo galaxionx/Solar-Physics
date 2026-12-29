@@ -1,5 +1,11 @@
 import os
+from datetime import datetime, timedelta
+import numpy as np
+import matplotlib.pyplot as plt
+import sunpy.map
+import sunpy.visualization.colormaps 
 from PIL import Image
+from sunpy.io._jp2 import get_header
 import sqlite3
 import pandas as pd
 import streamlit as st
@@ -153,3 +159,257 @@ if os.path.exists(folder_path):
         st.warning(f"No .jp2 files found in `{folder_path}`.")
 else:
     st.warning(f"Folder `{folder_path}` does not exist yet. Run `fetch_frames.py` first.")
+
+st.divider()
+st.subheader("CME Imagery & SunPy Analysis (May 10, 2024)")
+
+INSTRUMENTS = {
+    "aia_304": {"label": "SDO / AIA 304 Å", "cmap": "sdoaia304"},
+    "lasco_c2": {"label": "SOHO / LASCO C2", "cmap": "soholasco2"},
+    "lasco_c3": {"label": "SOHO / LASCO C3", "cmap": "soholasco3"},
+    "stereo_cor2": {"label": "STEREO-A / COR2", "cmap": "stereocor2"},
+}
+
+
+@st.cache_resource
+def load_sunpy_map(filepath: str):
+    """Load a Helioviewer .jp2 file into a SunPy Map using Pillow for pixels and SunPy for metadata."""
+    data = np.asarray(Image.open(filepath).convert("L"), dtype=np.float32)[::-1]
+    header = get_header(filepath)[0]
+    return sunpy.map.Map(data, header)
+
+
+def list_instrument_frames(instrument_key: str):
+    """Return sorted list of (filepath, datetime_obj, formatted_utc_str) for one instrument."""
+    folder = os.path.join("frames", instrument_key)
+    if not os.path.exists(folder):
+        return []
+    entries = []
+    for fname in sorted(os.listdir(folder)):
+        if fname.endswith(".jp2"):
+            dt = datetime.strptime(fname.replace(".jp2", ""), "%Y-%m-%d_%H-%M-%S")
+            entries.append((os.path.join(folder, fname), dt, dt.strftime("%Y-%m-%d %H:%M:%S UTC")))
+    return entries
+
+
+def find_closest_idx(entries, target_dt: datetime) -> int:
+    """Find the index of the frame closest in time to target_dt."""
+    return min(range(len(entries)), key=lambda i: abs((entries[i][1] - target_dt).total_seconds()))
+
+
+def make_diff_map(curr_map, ref_map):
+    """Subtract a reference SunPy Map from the current SunPy Map."""
+    diff_data = curr_map.data.astype(np.float32) - ref_map.data.astype(np.float32)
+    return sunpy.map.Map(diff_data, curr_map.meta)
+
+
+def render_solar_map(smap, title: str, cmap_name: str = "gray", vmin=None, vmax=None):
+    """Render a SunPy Map to a clean Matplotlib figure."""
+    fig, ax = plt.subplots(figsize=(4.5, 4.5), facecolor="black")
+    cmap = plt.colormaps.get(cmap_name, plt.colormaps["gray"])
+    ax.imshow(smap.data, origin="lower", cmap=cmap, vmin=vmin, vmax=vmax)
+    ax.set_title(title, color="white", fontsize=9.5, pad=6)
+    ax.axis("off")
+    plt.tight_layout(pad=0.3)
+    return fig
+
+
+master_times = [datetime(2024, 5, 10, 4, 0) + timedelta(minutes=15 * i) for i in range(49)]
+
+view_mode = st.radio(
+    "Select Analysis View",
+    [
+        "Multi-Instrument Synchronised Panel",
+        "Running-Difference vs. Base-Difference",
+        "Eruption-to-Detection Delay",
+    ],
+    horizontal=True,
+)
+
+# VIEW 1: Synchronised Multi-Instrument Panel + STEREO-A
+if view_mode == "Multi-Instrument Synchronised Panel":
+    c_ctrl1, c_ctrl2, c_ctrl3 = st.columns([2, 1, 1])
+    display_style = c_ctrl1.radio(
+        "Image Processing",
+        ["Raw (NASA False Color)", "Running-Difference", "Base-Difference (06:00 UTC Base)"],
+        horizontal=True,
+    )
+    show_stereo = c_ctrl2.checkbox("Include STEREO-A COR2", value=True)
+    diff_clip = c_ctrl3.slider("Diff Contrast (±)", min_value=5, max_value=100, value=35)
+
+    selected_dt = st.select_slider(
+        "Master UTC Time Slider (Synchronises All Panels)",
+        options=master_times,
+        value=datetime(2024, 5, 10, 7, 15),
+        format_func=lambda d: d.strftime("%H:%M UTC"),
+    )
+
+    active_keys = ["aia_304", "lasco_c2", "lasco_c3"] + (["stereo_cor2"] if show_stereo else [])
+    cols = st.columns(len(active_keys))
+    base_target_dt = datetime(2024, 5, 10, 6, 0)
+
+    for col, key in zip(cols, active_keys):
+        entries = list_instrument_frames(key)
+        with col:
+            if not entries:
+                st.warning(f"No frames in `frames/{key}`.")
+                continue
+
+            idx = find_closest_idx(entries, selected_dt)
+            fpath, frame_dt, ts_label = entries[idx]
+            offset_min = (frame_dt - selected_dt).total_seconds() / 60.0
+            curr_map = load_sunpy_map(fpath)
+
+            if display_style == "Raw (NASA False Color)":
+                fig = render_solar_map(
+                    curr_map,
+                    f"{INSTRUMENTS[key]['label']}\n{ts_label}",
+                    cmap_name=INSTRUMENTS[key]["cmap"],
+                )
+            elif display_style == "Running-Difference":
+                prev_idx = max(0, idx - 1)
+                prev_map = load_sunpy_map(entries[prev_idx][0])
+                diff_map = make_diff_map(curr_map, prev_map)
+                fig = render_solar_map(
+                    diff_map,
+                    f"{INSTRUMENTS[key]['label']} (Run-Diff)\n{ts_label}",
+                    cmap_name="gray",
+                    vmin=-diff_clip,
+                    vmax=diff_clip,
+                )
+            else:
+                base_idx = find_closest_idx(entries, base_target_dt)
+                base_map = load_sunpy_map(entries[base_idx][0])
+                diff_map = make_diff_map(curr_map, base_map)
+                fig = render_solar_map(
+                    diff_map,
+                    f"{INSTRUMENTS[key]['label']} (Base-Diff)\n{ts_label}",
+                    cmap_name="gray",
+                    vmin=-diff_clip,
+                    vmax=diff_clip,
+                )
+
+            st.pyplot(fig, use_container_width=True)
+            plt.close(fig)
+
+            if abs(offset_min) > 35:
+                st.caption(f"Data gap: nearest frame is {offset_min:+.0f} min from slider")
+            else:
+                st.caption(f"Offset from slider: {offset_min:+.1f} min")
+
+# VIEW 2: Running-Difference vs. Base-Difference
+elif view_mode == "Running-Difference vs. Base-Difference":
+    c1, c2, c3 = st.columns([1.2, 1.2, 1])
+    inst_key = c1.selectbox(
+        "Instrument",
+        list(INSTRUMENTS.keys()),
+        index=1,  # default to LASCO C2
+        format_func=lambda k: INSTRUMENTS[k]["label"],
+    )
+    entries = list_instrument_frames(inst_key)
+
+    if len(entries) < 2:
+        st.warning(f"Need at least 2 frames in `frames/{inst_key}`.")
+    else:
+        default_base = find_closest_idx(entries, datetime(2024, 5, 10, 6, 0))
+        base_idx = c2.selectbox(
+            "Fixed Pre-Eruption Base Frame",
+            options=range(len(entries)),
+            index=default_base,
+            format_func=lambda i: entries[i][2],
+        )
+        clip_val = c3.slider("Difference Contrast (±)", min_value=5, max_value=100, value=35)
+
+        default_curr = find_closest_idx(entries, datetime(2024, 5, 10, 7, 24))
+        curr_idx = st.slider(
+            "Target Frame",
+            min_value=1,
+            max_value=len(entries) - 1,
+            value=max(1, default_curr),
+        )
+
+        curr_map = load_sunpy_map(entries[curr_idx][0])
+        prev_map = load_sunpy_map(entries[curr_idx - 1][0])
+        base_map = load_sunpy_map(entries[base_idx][0])
+
+        run_diff_map = make_diff_map(curr_map, prev_map)
+        base_diff_map = make_diff_map(curr_map, base_map)
+
+        col_raw, col_run, col_base = st.columns(3)
+
+        with col_raw:
+            fig_raw = render_solar_map(
+                curr_map,
+                f"Raw Image\n{entries[curr_idx][2]}",
+                cmap_name=INSTRUMENTS[inst_key]["cmap"],
+            )
+            st.pyplot(fig_raw, use_container_width=True)
+            plt.close(fig_raw)
+
+        with col_run:
+            fig_run = render_solar_map(
+                run_diff_map,
+                f"Running-Difference\n{entries[curr_idx][1].strftime('%H:%M:%S')} − {entries[curr_idx - 1][1].strftime('%H:%M:%S')}",
+                cmap_name="gray",
+                vmin=-clip_val,
+                vmax=clip_val,
+            )
+            st.pyplot(fig_run, use_container_width=True)
+            plt.close(fig_run)
+
+        with col_base:
+            fig_base = render_solar_map(
+                base_diff_map,
+                f"Base-Difference\n{entries[curr_idx][1].strftime('%H:%M:%S')} − {entries[base_idx][1].strftime('%H:%M:%S')} (Base)",
+                cmap_name="gray",
+                vmin=-clip_val,
+                vmax=clip_val,
+            )
+            st.pyplot(fig_base, use_container_width=True)
+            plt.close(fig_base)
+
+# VIEW 3: Eruption-to-Detection Delay Calculator
+else:
+    aia_entries = list_instrument_frames("aia_304")
+    c2_entries = list_instrument_frames("lasco_c2")
+
+    if not aia_entries or not c2_entries:
+        st.warning("Need both `aia_304` and `lasco_c2` frames.")
+    else:
+        col_a, col_b = st.columns(2)
+        with col_a:
+            aia_idx = st.selectbox(
+                "1. AIA 304 Eruption Onset Frame",
+                options=range(len(aia_entries)),
+                index=find_closest_idx(aia_entries, datetime(2024, 5, 10, 6, 30)),
+                format_func=lambda i: aia_entries[i][2],
+            )
+            aia_map = load_sunpy_map(aia_entries[aia_idx][0])
+            fig_a = render_solar_map(aia_map, f"AIA 304 Onset\n{aia_entries[aia_idx][2]}", cmap_name="sdoaia304")
+            st.pyplot(fig_a, use_container_width=True)
+            plt.close(fig_a)
+
+        with col_b:
+            c2_idx = st.selectbox(
+                "2. LASCO C2 First CME Appearance Frame",
+                options=range(len(c2_entries)),
+                index=find_closest_idx(c2_entries, datetime(2024, 5, 10, 7, 12)),
+                format_func=lambda i: c2_entries[i][2],
+            )
+            c2_map = load_sunpy_map(c2_entries[c2_idx][0])
+            fig_b = render_solar_map(c2_map, f"LASCO C2 Detection\n{c2_entries[c2_idx][2]}", cmap_name="soholasco2")
+            st.pyplot(fig_b, use_container_width=True)
+            plt.close(fig_b)
+
+        cme_speed_kms = st.number_input("Catalogue CME Speed (km/s)", min_value=100, max_value=4000, value=1200, step=50)
+        observed_delay_min = (c2_entries[c2_idx][1] - aia_entries[aia_idx][1]).total_seconds() / 60.0
+
+        # Distance from solar surface (1.0 R_sun) to LASCO C2 inner occulter edge (~2.2 R_sun)
+        R_SUN_KM = 695_700
+        travel_dist_km = 1.2 * R_SUN_KM
+        expected_ballistic_min = (travel_dist_km / cme_speed_kms) / 60.0
+
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Observed Delay", f"{observed_delay_min:.1f} mins")
+        m2.metric("Ballistic Travel to C2 (2.2 R☉)", f"{expected_ballistic_min:.1f} mins")
+        m3.metric("Difference (Accel. + Cadence)", f"{observed_delay_min - expected_ballistic_min:+.1f} mins")
